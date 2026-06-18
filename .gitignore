@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Data, checkpoints, and experiment outputs
+data/
+wandb/
+log/
+logs/
+snapshots/
+checkpoints/
+results*/
+*.pth
+*.pt
+*.ckpt
+*.onnx
+
+# Local environments
+.env
+.venv/
+venv/
+env/
+*.egg-info/
+
