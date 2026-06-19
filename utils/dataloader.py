@@ -1,163 +1,210 @@
+# utils/dataloader.py (final recommended)
 import os
-
-import skimage
-from PIL import Image
+import random
+import numpy as np
+import torch
 import torch.utils.data as data
 import torchvision.transforms as transforms
-import numpy as np
-import random
-import torch
-from skimage.segmentation import find_boundaries
+from PIL import Image
 
-InterpolationMode = transforms.InterpolationMode
+try:
+    from torchvision.transforms import InterpolationMode
+    _BILINEAR = InterpolationMode.BILINEAR
+    _NEAREST = InterpolationMode.NEAREST
+except Exception:
+    _BILINEAR = Image.BILINEAR
+    _NEAREST = Image.NEAREST
+
+_IMG_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+_GT_EXTS  = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+
+
+def _rank_ext(fn, exts):
+    ext = os.path.splitext(fn)[1].lower()
+    return exts.index(ext) if ext in exts else 10**9
+
+
+def _build_map(folder, exts):
+    """
+    {basename: full_path}
+    same basename with multiple extensions -> keep by exts priority order.
+    """
+    m = {}
+    if not os.path.isdir(folder):
+        return m
+
+    files = sorted(os.listdir(folder), key=lambda fn: _rank_ext(fn, exts))
+    for fn in files:
+        ext = os.path.splitext(fn)[1].lower()
+        if ext not in exts:
+            continue
+        stem = os.path.splitext(fn)[0]
+        if stem not in m:
+            m[stem] = os.path.join(folder, fn)
+    return m
+
+
+def _random_rotation(deg, interpolation):
+    try:
+        return transforms.RandomRotation(deg, interpolation=interpolation)
+    except TypeError:
+        return transforms.RandomRotation(deg, resample=interpolation)
+
+
+def _resize(size, interpolation):
+    try:
+        return transforms.Resize(size, interpolation=interpolation)
+    except TypeError:
+        return transforms.Resize(size)
+
+
+def _paired_lists(image_root, gt_root, strict_match=False):
+    img_map = _build_map(image_root, _IMG_EXTS)
+    gt_map = _build_map(gt_root, _GT_EXTS)
+
+    img_keys = set(img_map.keys())
+    gt_keys = set(gt_map.keys())
+    keys = sorted(img_keys & gt_keys)
+
+    miss_gt = sorted(img_keys - gt_keys)
+    miss_img = sorted(gt_keys - img_keys)
+
+    if strict_match and (miss_gt or miss_img):
+        raise RuntimeError(
+            f"Basename mismatch. missing gts={len(miss_gt)}, missing imgs={len(miss_img)}. "
+            f"example miss_gt={miss_gt[:5]}, miss_img={miss_img[:5]}"
+        )
+    if miss_gt:
+        print(f"[WARN] missing GT for {len(miss_gt)} images. example: {miss_gt[:10]}")
+    if miss_img:
+        print(f"[WARN] missing image for {len(miss_img)} gts. example: {miss_img[:10]}")
+
+    images = [img_map[k] for k in keys]
+    gts    = [gt_map[k]  for k in keys]
+    names  = [k + ".png" for k in keys]  # unified save name
+
+    if len(images) == 0:
+        raise RuntimeError(
+            f"No paired samples found.\n"
+            f"image_root={image_root}\n"
+            f"gt_root={gt_root}\n"
+            f"Check folder names and extensions."
+        )
+    return images, gts, names
 
 
 class PolypDataset(data.Dataset):
-    """
-    dataloader for polyp segmentation tasks
-    """
-    def __init__(self, image_root, gt_root, trainsize, augmentations):
-        self.trainsize = trainsize
-        self.augmentations = augmentations
-        print(self.augmentations)
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg') or f.endswith('.png')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.png') or f.endswith('.jpg')]
-        self.images = sorted(self.images)
-        self.gts = sorted(self.gts)
-        self.filter_files()
+    def __init__(self, image_root, gt_root, trainsize, augmentations, strict_match=False, return_name=False):
+        self.trainsize = int(trainsize)
+        self.augmentations = bool(augmentations)
+        self.return_name = bool(return_name)
+
+        self.images, self.gts, self.names = _paired_lists(image_root, gt_root, strict_match=strict_match)
         self.size = len(self.images)
-        if self.augmentations == True:
-            print('Using RandomRotation, RandomFlip')
+        print(f"[TrainDataset] size={self.size} aug={self.augmentations} strict={strict_match}")
+
+        if self.augmentations:
             self.img_transform = transforms.Compose([
-                transforms.RandomRotation(90, interpolation=InterpolationMode.BILINEAR, expand=False, center=None),
+                _random_rotation(90, _BILINEAR),
                 transforms.RandomVerticalFlip(p=0.5),
                 transforms.RandomHorizontalFlip(p=0.5),
-                transforms.Resize((self.trainsize, self.trainsize)),
+                _resize((self.trainsize, self.trainsize), _BILINEAR),
                 transforms.ToTensor(),
                 transforms.Normalize([0.485, 0.456, 0.406],
-                                     [0.229, 0.224, 0.225])])
+                                     [0.229, 0.224, 0.225]),
+            ])
             self.gt_transform = transforms.Compose([
-                transforms.RandomRotation(90, interpolation=InterpolationMode.NEAREST, expand=False, center=None),
+                _random_rotation(90, _NEAREST),
                 transforms.RandomVerticalFlip(p=0.5),
                 transforms.RandomHorizontalFlip(p=0.5),
-                transforms.Resize((self.trainsize, self.trainsize)),
-                transforms.ToTensor()])
-            
+                _resize((self.trainsize, self.trainsize), _NEAREST),
+                transforms.ToTensor(),
+            ])
         else:
-            print('no augmentation')
             self.img_transform = transforms.Compose([
-                transforms.Resize((self.trainsize, self.trainsize)),
+                _resize((self.trainsize, self.trainsize), _BILINEAR),
                 transforms.ToTensor(),
                 transforms.Normalize([0.485, 0.456, 0.406],
-                                     [0.229, 0.224, 0.225])])
-            
+                                     [0.229, 0.224, 0.225]),
+            ])
             self.gt_transform = transforms.Compose([
-                transforms.Resize((self.trainsize, self.trainsize)),
-                transforms.ToTensor()])
-            
-
-    def __getitem__(self, index):
-        
-        image = self.rgb_loader(self.images[index])
-        gt = self.binary_loader(self.gts[index])
-        
-        seed = np.random.randint(2147483647) # make a seed with numpy generator 
-        random.seed(seed) # apply this seed to img tranfsorms
-        torch.manual_seed(seed) # needed for torchvision 0.7
-        if self.img_transform is not None:
-            image = self.img_transform(image)
-            
-        random.seed(seed) # apply this seed to img tranfsorms
-        torch.manual_seed(seed) # needed for torchvision 0.7
-        if self.gt_transform is not None:
-            gt = self.gt_transform(gt)
-
-        # TODO
-        # image = SAMAug(image,mask_generator)
-        return image, gt
-
-    def filter_files(self):
-        print(len(self.images),len(self.gts))
-        assert len(self.images) == len(self.gts)
-        images = []
-        gts = []
-        for img_path, gt_path in zip(self.images, self.gts):
-            img = Image.open(img_path)
-            gt = Image.open(gt_path)
-            if img.size == gt.size:
-                images.append(img_path)
-                gts.append(gt_path)
-        self.images = images
-        self.gts = gts
-
-    def rgb_loader(self, path):
-        with open(path, 'rb') as f:
-            img = Image.open(f)
-            return img.convert('RGB')
-
-    def binary_loader(self, path):
-        with open(path, 'rb') as f:
-            img = Image.open(f)
-            # return img.convert('1')
-            return img.convert('L')
-
-    def resize(self, img, gt):
-        assert img.size == gt.size
-        w, h = img.size
-        if h < self.trainsize or w < self.trainsize:
-            h = max(h, self.trainsize)
-            w = max(w, self.trainsize)
-            return img.resize((w, h), Image.BILINEAR), gt.resize((w, h), Image.NEAREST)
-        else:
-            return img, gt
+                _resize((self.trainsize, self.trainsize), _NEAREST),
+                transforms.ToTensor(),
+            ])
 
     def __len__(self):
         return self.size
 
+    def __getitem__(self, index):
+        image = Image.open(self.images[index]).convert("RGB")
+        gt    = Image.open(self.gts[index]).convert("L")
 
-def get_loader(image_root, gt_root, batchsize, trainsize, shuffle=True, num_workers=0, pin_memory=True, augmentation=False):
+        # sync random aug for (image, gt)
+        seed = np.random.randint(2147483647)
+        random.seed(seed); torch.manual_seed(seed)
+        image = self.img_transform(image)
 
-    dataset = PolypDataset(image_root, gt_root, trainsize, augmentation)
-    data_loader = data.DataLoader(dataset=dataset,
-                                  batch_size=batchsize,
-                                  shuffle=shuffle,
-                                  num_workers=num_workers,
-                                  pin_memory=pin_memory)
-    return data_loader
+        random.seed(seed); torch.manual_seed(seed)
+        gt = self.gt_transform(gt)
+
+        # binarize GT to {0,1}
+        gt = (gt > 0.5).float()
+
+        if self.return_name:
+            return image, gt, self.names[index]
+        return image, gt
+
+
+def get_loader(image_root, gt_root, batchsize, trainsize,
+               shuffle=True, num_workers=4, pin_memory=True,
+               augmentation=False, strict_match=False, return_name=False):
+    dataset = PolypDataset(
+        image_root, gt_root, trainsize,
+        augmentations=augmentation,
+        strict_match=strict_match,
+        return_name=return_name
+    )
+    loader = data.DataLoader(
+        dataset,
+        batch_size=batchsize,
+        shuffle=shuffle,
+        num_workers=num_workers,
+        pin_memory=pin_memory,
+        drop_last=False
+    )
+    return loader
 
 
 class test_dataset:
-    def __init__(self, image_root, gt_root, testsize):
-        self.testsize = testsize
-        self.images = [image_root + f for f in os.listdir(image_root) if f.endswith('.jpg') or f.endswith('.png')]
-        self.gts = [gt_root + f for f in os.listdir(gt_root) if f.endswith('.tif') or f.endswith('.png')]
-        self.images = sorted(self.images)
-        self.gts = sorted(self.gts)
+    """
+    Basename-paired test loader:
+    - image is resized to testsize
+    - gt remains original size (PIL), so caller can resize pred back to gt size
+    """
+    def __init__(self, image_root, gt_root, testsize, strict_match=False):
+        self.testsize = int(testsize)
+        self.images, self.gts, self.names = _paired_lists(image_root, gt_root, strict_match=strict_match)
+        self.size = len(self.images)
+        self.index = 0
+        print(f"[TestDataset] size={self.size} strict={strict_match}")
+
         self.transform = transforms.Compose([
-            transforms.Resize((self.testsize, self.testsize)),
+            _resize((self.testsize, self.testsize), _BILINEAR),
             transforms.ToTensor(),
             transforms.Normalize([0.485, 0.456, 0.406],
-                                 [0.229, 0.224, 0.225])])
-        self.gt_transform = transforms.ToTensor()
-        self.size = len(self.images)
+                                 [0.229, 0.224, 0.225]),
+        ])
+
+    def reset(self):
         self.index = 0
 
     def load_data(self):
-        image = self.rgb_loader(self.images[self.index])
+        if self.index >= self.size:
+            raise StopIteration("test_dataset index out of range. Call reset() to iterate again.")
+
+        image = Image.open(self.images[self.index]).convert("RGB")
         image = self.transform(image).unsqueeze(0)
-        gt = self.binary_loader(self.gts[self.index])
-        name = self.images[self.index].split('/')[-1]
-        if name.endswith('.jpg'):
-            name = name.split('.jpg')[0] + '.png'
+        gt = Image.open(self.gts[self.index]).convert("L")
+        name = self.names[self.index]
         self.index += 1
         return image, gt, name
-
-    def rgb_loader(self, path):
-        with open(path, 'rb') as f:
-            img = Image.open(f)
-            return img.convert('RGB')
-
-    def binary_loader(self, path):
-        with open(path, 'rb') as f:
-            img = Image.open(f)
-            return img.convert('L')

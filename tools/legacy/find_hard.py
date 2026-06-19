@@ -19,6 +19,7 @@ import datetime
 
 import os
 
+os.environ["CUDA_VISIBLE_DEVICES"] = "1"
 
 x_transforms = transforms.Compose([
     transforms.Resize((512,800)),

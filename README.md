@@ -47,18 +47,14 @@ python train.py --train_path ./data/2018DSB_prepared/train --test_path ./data/20
 
 On some Windows Conda environments, PyTorch and image-processing packages may load duplicate OpenMP runtimes. If startup fails with `OMP: Error #15`, set `KMP_DUPLICATE_LIB_OK=TRUE` in your shell before running the command.
 
-To enable Weights & Biases logging:
-
-```bash
-python train.py --use_wandb --wandb_project DIG-MambaNet --wandb_name DIGMamba
-```
+Training logs and best-checkpoint records are written to `./log/`, and checkpoints are written to `./snapshots/<train_save>/`.
 
 ## Inference
 
 Place a trained checkpoint under `./snapshots/DIGMamba/DIGMamba.pth` or pass the checkpoint path explicitly:
 
 ```bash
-python test.py --test_path ./data/2018DSB_prepared --pth_path ./snapshots/DIGMamba/DIGMamba.pth
+python test.py --test_path ./data/2018DSB_prepared --pth_path ./snapshots/DIGMamba/DIGMamba.pth --save_dir ./results
 ```
 
 Predictions are written to `./results/test/` by default.
@@ -75,7 +71,7 @@ The evaluation script reports Dice, IoU, recall, precision, accuracy, and F1.
 
 This repository is intended as a code-first public release. Training data, checkpoints, `wandb` runs, IDE settings, and local experiment outputs are excluded from git by `.gitignore`.
 
-Some old helper scripts that depend on unavailable private modules or deprecated APIs are kept under `tools/legacy/` for reference and are not part of the main reproduction workflow.
+Some old helper scripts that depend on unavailable private modules, old model names, or optional image-conversion packages are kept under `tools/legacy/` for reference and are not part of the main reproduction workflow.
 
 ## Citation
 

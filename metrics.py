@@ -1,219 +1,111 @@
+# metrics.py
 import numpy as np
 import torch
-import torch.nn.functional as F
-from collections import Counter
 
-thsrhold=0.5
-def iou_score(output, target):
-    smooth = 1e-5
-
-    # if torch.is_tensor(output):
-    #     output = torch.sigmoid(output).data.cpu().numpy()
-    # if torch.is_tensor(target):
-    #     target = target.data.cpu().numpy()
-    output_ = output > thsrhold
-    target_ = target > thsrhold
-    intersection = (output_ & target_).sum()
-    union = (output_ | target_).sum()
-
-    return (intersection + smooth) / (union + smooth)
+EPS = 1e-7
+THRESHOLD = 0.5  # pred 阈值
 
 
-def dice_coef(output, target):
-    smooth = 1e-5
-    output = output.reshape(-1)
-    target = target.reshape(-1)
-    intersection = (output * target).sum()
-    return (2. * intersection + smooth) / \
-        (output.sum() + target.sum() + smooth)
+def _to_tensor(x) -> torch.Tensor:
+    if torch.is_tensor(x):
+        return x
+    if isinstance(x, np.ndarray):
+        return torch.from_numpy(x)
+    raise TypeError(f"Unsupported type: {type(x)}")
 
 
-# 准确率 ACC
-def get_accuracy(output,target):
-    # output = torch.sigmoid(output).data.cpu().numpy()
-    # target = target.data.cpu().numpy()
-
-    # output处理成0-1
-    threshold = thsrhold
-    tmp_out = (output >= threshold)
-    tmp_out = tmp_out.astype(float)
-
-    # 预测和label相同时
-    index = (tmp_out == target)
-    index = index.astype(float)
-    tmp_sum = np.sum(index)
-
-    # 特征像素大小
-    target_num = target.size
-
-    return tmp_sum/target_num
-
-# 特异度 TNR (SP)
-def get_specificity(output,target):
-    # output = torch.sigmoid(output).data.cpu().numpy()
-    # output = output.data.cpu().numpy()
-    # target = target.data.cpu().numpy()
-
-    # 将输出的值四舍五入到0,1之中
-    threshold = thsrhold
-    thre_out = (output >= threshold)
-    thre_out = thre_out.astype(float)
-
-    # 输出和label += 0，则两个都为0的部分就为TN
-    tn_out = thre_out + target
-    tn_out = (tn_out == 0)
-    TN = np.sum(tn_out)
-
-    # 真实为N的部分为Gt_neg
-    Gt_neg = (target == 0)
-    Gt_neg = np.sum(Gt_neg)
-
-    return TN / (Gt_neg+1e-6)
-
-# 精确度 PPV
-def get_precision(output,target):
-    # output = torch.sigmoid(output).data.cpu().numpy()
-    # target = target.data.cpu().numpy()
-
-    # 将输出的值四舍五入到0,1之中
-    threshold = thsrhold
-    thre_out = (output >= threshold)
-    thre_out = thre_out.astype(float)
-
-    # 输出和label += 2，则两个都为1的部分就为TP
-    tp_out = thre_out + target
-    tp_out = (tp_out==2)
-    TP = np.sum(tp_out)
-
-    # 预测为真的部分为Ppe_pos
-    Pre_pos = (thre_out==1)
-    Pre_pos = np.sum(Pre_pos)
-
-    return TP/(Pre_pos+1e-6)
-
-# 灵敏度 TPR (SE)
-def get_recall(output,target):
-    # output = torch.sigmoid(output).data.cpu().numpy()
-    # # output = output.data.cpu().numpy()
-    # target = target.data.cpu().numpy()
-
-    # output = torch.sigmoid(output).data.cpu().numpy()
-    # target = target.data.cpu().numpy()
-
-    # 将输出的值四舍五入到0,1之中
-    threshold = thsrhold
-    thre_out = (output >= threshold)
-    thre_out = thre_out.astype(float)
-
-    # 输出和label += 2，则两个都为1的部分就为TP
-    tp_out = thre_out + target
-    tp_out = (tp_out == 2)
-    TP = np.sum(tp_out)
-
-    # label为真的部分为Gt_pos
-    Gt_pos = (target == 1)
-    Gt_pos = np.sum(Gt_pos)
-
-    return TP /(Gt_pos+1e-6)
-
-# F1
-def get_F1(output,target):
-    recall = get_recall(output,target)
-    precision = get_precision(output,target)
-    F1 = 2*recall*precision/(recall+precision+1e-6)
-
-    return F1
+def _normalize_gt(t: torch.Tensor) -> torch.Tensor:
+    # 兼容 0/255 mask
+    if t.max() > 1.0:
+        t = t / 255.0
+    return t
 
 
-def AUC(label, pre):
-    pos = []
-    neg = []
-    auc = 0
-    for index,l in enumerate(label):
-        if np.any(l) == 0:
-            neg.append(index)
-        else:
-            pos.append(index)
-    for i in pos:
-        for j in neg:
-            if np.any(pre[i]) > np.any(pre[j]):
-                auc += 1
-            elif np.any(pre[i]) == np.any(pre[j]):
-                auc += 0.5
-    return auc * 1.0 / (len(pos)*len(neg))
+def _prob_from_output(output, from_logits=True) -> torch.Tensor:
+    o = _to_tensor(output).float()
+    return torch.sigmoid(o) if from_logits else o
 
 
+def _bin_target(target, thr=0.5, like: torch.Tensor = None) -> torch.Tensor:
+    t = _normalize_gt(_to_tensor(target).float())
+    if like is not None and t.device != like.device:
+        t = t.to(like.device)
+    return (t >= thr)
 
 
+def _bin_pred(output, thr=THRESHOLD, from_logits=True) -> torch.Tensor:
+    p = _prob_from_output(output, from_logits=from_logits)
+    return (p >= thr)
 
 
-if __name__ == "__main__":
-    # target = np.array([[[[0,1,0],
-    #                    [1,1,1],
-    #                    [0,1,0]]],
-    #                    [[[1, 1, 1],
-    #                      [1, 1, 1],
-    #                      [1, 1, 1]]]
-    #                    ])
-    # target = torch.from_numpy(target)
-    # output = np.array([[[[0,0,0],
-    #                    [1,1,1],
-    #                    [0,0,0]]],
-    #                    [[[0, 0, 0],
-    #                      [0, 1, 0],
-    #                      [0, 0, 0]]]
-    #                    ])
-    # output = torch.from_numpy(output)
-    # print(target.shape)
-    # print(output.shape)
-    #
-    # index = (target==output)
-    # print(index)
-    #
-    # a = torch.sum(index)
-    # b = output.nelement()
-    # print(a)
-    # print(b)
-    # print(float(a.numpy()/b))
+def iou_score(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    o = _to_tensor(output)
+    p = _bin_pred(o, thr=thr, from_logits=from_logits).bool()
+    t = _bin_target(target, thr=0.5, like=o).bool()
 
-    output = np.array([[[[0.4, 0.7, 0.3],
-                       [1, 0.9, 0.8],
-                       [0.3, 0.5, 0.1]]],
-                       [[[0.5, 1, 1],
-                         [1, 0.6, 1],
-                         [1, 1, 0.7]]]
-                       ])
-    output = torch.from_numpy(output)
-    target = np.array([[[[0, 0, 0],
-                       [1, 1, 1],
-                       [0, 0, 0]]],
-                       [[[0, 0, 0],
-                         [0, 1, 0],
-                         [0, 0, 0]]]
-                       ])
-    target = torch.from_numpy(target)
+    inter = (p & t).sum(dim=(1, 2, 3)).float()
+    union = (p | t).sum(dim=(1, 2, 3)).float()
+    iou = (inter + EPS) / (union + EPS)
+    return float(iou.mean().item())
 
-    # pa = piexl_accuracy(output,target)
-    # print(pa)
-    # pre = piexl_precision(output,target)
-    # print(pre)
 
-    # pre = get_recall(output,target)
-    # print(pre)
+def dice_coef(output, target, thr=THRESHOLD, from_logits=True, hard=True) -> float:
+    o = _to_tensor(output)
+    t = _bin_target(target, thr=0.5, like=o).float()
 
-    tnr = get_specificity(output,target)
-    print(tnr)
+    if hard:
+        p = _bin_pred(o, thr=thr, from_logits=from_logits).float()
+    else:
+        p = _prob_from_output(o, from_logits=from_logits)
 
-    # threshold = thsrhold
-    # tmp = output>=threshold
-    # print(tmp)
-    # target = tmp.numpy().astype(float)
-    # target = torch.from_numpy(target)
-    # index = (target==output)
-    # print(index)
-    #
-    # a = torch.sum(index)
-    # b = output.nelement()
-    # print(a)
-    # print(b)
-    # print(float(a.numpy()/b))
+    inter = (p * t).sum(dim=(1, 2, 3))
+    denom = p.sum(dim=(1, 2, 3)) + t.sum(dim=(1, 2, 3))
+    dice = (2 * inter + EPS) / (denom + EPS)
+    return float(dice.mean().item())
+
+
+def get_accuracy(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    o = _to_tensor(output)
+    p = _bin_pred(o, thr=thr, from_logits=from_logits)
+    t = _bin_target(target, thr=0.5, like=o)
+    acc = (p == t).float().mean(dim=(1, 2, 3))
+    return float(acc.mean().item())
+
+
+def get_specificity(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    o = _to_tensor(output)
+    p = _bin_pred(o, thr=thr, from_logits=from_logits)
+    t = _bin_target(target, thr=0.5, like=o)
+
+    tn = ((~p) & (~t)).sum(dim=(1, 2, 3)).float()
+    neg = (~t).sum(dim=(1, 2, 3)).float()
+    sp = tn / (neg + EPS)
+    return float(sp.mean().item())
+
+
+def get_precision(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    o = _to_tensor(output)
+    p = _bin_pred(o, thr=thr, from_logits=from_logits)
+    t = _bin_target(target, thr=0.5, like=o)
+
+    tp = (p & t).sum(dim=(1, 2, 3)).float()
+    pp = p.sum(dim=(1, 2, 3)).float()
+    prec = tp / (pp + EPS)
+    return float(prec.mean().item())
+
+
+def get_recall(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    o = _to_tensor(output)
+    p = _bin_pred(o, thr=thr, from_logits=from_logits)
+    t = _bin_target(target, thr=0.5, like=o)
+
+    tp = (p & t).sum(dim=(1, 2, 3)).float()
+    pos = t.sum(dim=(1, 2, 3)).float()
+    rec = tp / (pos + EPS)
+    return float(rec.mean().item())
+
+
+def get_F1(output, target, thr=THRESHOLD, from_logits=True) -> float:
+    prec = get_precision(output, target, thr=thr, from_logits=from_logits)
+    rec = get_recall(output, target, thr=thr, from_logits=from_logits)
+    return float((2 * prec * rec) / (prec + rec + EPS))

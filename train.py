@@ -1,17 +1,16 @@
 # -*- coding: utf-8 -*-
 import gc
-import time
-from tabnanny import verbose
-import wandb
-import torch
-from torch import nn
-from torch.autograd import Variable
 import os
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
+
+
+import torch
+from torch.autograd import Variable
 
 import argparse
 from datetime import datetime
 
-from torch.optim.lr_scheduler import CosineAnnealingLR, StepLR
+from torch.optim.lr_scheduler import CosineAnnealingLR
 
 from tools.metrics import iou_score
 from tools.utils import AverageMeter
@@ -24,7 +23,6 @@ from tools.iou_add_bce_loss import IOU_add_bce_Loss
 
 ### import models ...
 from model.dig_mamba import DIGMamba
-
 
 # 调节学习率
 def adjust_learnrate(optims, lr):
@@ -100,8 +98,6 @@ def train(name, train_loader, model, optimizer, epoch, test_path):
             dev = next(model.parameters()).device
             images = Variable(images).to(dev)
             gts = Variable(gts).to(dev)
-            # images = Variable(images).cuda()
-            # gts = Variable(gts).cuda()
             # images = Variable(images)
             # gts = Variable(gts)
             # ---- rescale ----
@@ -141,13 +137,13 @@ def train(name, train_loader, model, optimizer, epoch, test_path):
 
     if (epoch+1) % 1 == 0:
         meandice = test(model, test_path)
-        if getattr(opt, "use_wandb", False):
-            wandb.log({
-                "mean dice": meandice,
-                "Train loss": loss.item(),
-                "loss": loss_record5.show(),
-                "iou": iou
-            })
+        # wandb.log({
+        #     "mean dice": meandice,
+        #     "Train loss": loss.item(),
+        #     "loss": loss_record5.show(),
+        #     "iou":iou
+        #
+        # })
         fp = open('./log/log-'+name+'.txt', 'a')
         fp.write(str(meandice)+'\n')
         fp.close()
@@ -157,9 +153,8 @@ def train(name, train_loader, model, optimizer, epoch, test_path):
         fp.close()
 
         if meandice > float(best):
-            if getattr(opt, "use_wandb", False) and wandb.run is not None:
-                wandb.run.summary["best meandice"] = meandice
-                wandb.run.summary["best epoch"] = epoch
+            # wandb.run.summary["best meandice"] = meandice
+            # wandb.run.summary["best epoch"] = epoch
             fp = open('./log/best-'+name+'.txt', 'w')
             fp.write(str(meandice))
             fp.close()
@@ -171,6 +166,12 @@ def train(name, train_loader, model, optimizer, epoch, test_path):
                   name+'.pth', meandice, '[best:]', best)
 
 if __name__ == '__main__':
+    # wandb.init(
+    #     # set the wandb project where this run will be logged
+    #     project="MPFC_DSB",
+    #     name='mpfc_oe'
+    # )
+
     parser = argparse.ArgumentParser()
     parser.add_argument('--epoch', type=int,
                         default=400, help='epoch number')
@@ -185,7 +186,7 @@ if __name__ == '__main__':
                         default=True, help='choose to do random flip rotation')
 
     parser.add_argument('--batchsize', type=int,
-                        default=12, help='training batch size')
+                        default=6, help='training batch size')
 
     parser.add_argument('--trainsize', type=int,
                         default=256, help='training dataset size')
@@ -206,59 +207,27 @@ if __name__ == '__main__':
                         default='./data/2018DSB_prepared/test', help='path to test dataset')
 
     parser.add_argument('--train_save', type=str,
-                        default='mpfc_or',help='SE you te zheng rong he')
+                        default='DIGMamba', help='checkpoint directory and log name')
     parser.add_argument('--model_name', type=str, default='DIGMamba',
                         help='please input your model')
-    parser.add_argument('--use_wandb', action='store_true',
-                        help='enable Weights & Biases logging')
-    parser.add_argument('--wandb_project', type=str, default='DIG-MambaNet',
-                        help='Weights & Biases project name')
-    parser.add_argument('--wandb_name', type=str, default=None,
-                        help='Weights & Biases run name')
     opt = parser.parse_args()
-
-    if opt.use_wandb:
-        wandb.init(project=opt.wandb_project, name=opt.wandb_name or opt.train_save)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(device)
-    A = [DIGMamba(in_chans=3, out_chans=1)]
-    print(len((A)))
-    num = -1
-    for i in range(len(A)):
-        tmp = A[i].__class__.__name__
-        if tmp == opt.model_name:
-            num = i
-            break
-    print(num)
-    if num == -1:
-        raise RuntimeError('model Error!')
-    # weights = torch.load('./snapshots/DIGMamba/DIGMamba.pth', map_location='cpu')
-    # from collections import OrderedDict
-    #
-    # new_state_dict = OrderedDict()
-    # # print("k:")
-    # for k, v in weights.items():
-    #     if 'total_ops' not in k and 'total_params' not in k:
-    #         # print(k)
-    #         name = k
-    #         new_state_dict[name] = v
-    #
-    # # for name, para in A[0].named_parameters():
-    # #     # 除head, pre_logits外，其他权重全部冻结
-    # #     if "att" not in name:
-    # #         para.requires_grad_(False)
-    # #     else:
-    # #         print("training {}".format(name))
-    #
-    # A[0].load_state_dict(new_state_dict)
-    model = A[num].to(device)
 
-    # model = A[num]
+    model = DIGMamba(in_chans=3, out_chans=1).to(device)
     name = model.__class__.__name__
+
+    ################# wandb #################
+    # change entity to your entity. register: https://wandb.ai
+    # run=wandb.init(project=name,entity='',name=opt.train_save)
+    # or by Anoymous
+    # run = wandb.init(project=name, name=opt.train_save, anonymous='allow')
+    #########################################
 
     flname = opt.train_save
     print("train: ", name)
+    os.makedirs('./log', exist_ok=True)
     fp = open('./log/best-'+flname+'.txt', 'w')
     fp.write('0\n')
     fp.close()
@@ -289,7 +258,7 @@ if __name__ == '__main__':
     print("#"*20, "Training", "#"*20)
     # time.sleep(10)
     lrs=CosineAnnealingLR(optimizer,T_max=40)
-    for epoch in range(1, opt.epoch):
+    for epoch in range(1, opt.epoch+1):
         # adjust_learnrate(optimizer,lr)
         print("epoch:", epoch)
         print("lr: ", optimizer.param_groups[0]['lr'])

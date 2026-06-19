@@ -6,7 +6,6 @@ Pillow>=10.0.0
 imageio>=2.33.0
 timm>=0.9.0
 thop>=0.1.1
-wandb>=0.16.0
 
 # Optional acceleration for the Mamba selective scan branch.
 # Install a version compatible with your CUDA/PyTorch stack when available.
